@@ -2,6 +2,13 @@ import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
 import { geocodeAddress } from '../utils/geocode';
 
 /**
+ * A shared cache for city/state geocoding. Keys are strings like
+ * "Fort Worth, TX" and values are { lat, lon }. Defining it here
+ * ensures it’s available whenever fetchPharmacies runs.
+ */
+const geocodeCache = new Map();
+
+/**
  * Fetches pharmacies from the NPI Registry API.
  *
  * The API supports pagination through the `limit` and `skip` parameters – it
@@ -63,34 +70,29 @@ export const fetchPharmacies = createAsyncThunk(
         if (!practice) continue;
         let lat = practice.latitude ? parseFloat(practice.latitude) : null;
         let lon = practice.longitude ? parseFloat(practice.longitude) : null;
-        // If coordinates are missing, attempt to geocode the address.
-        if (!lat || !lon) {
-          let postal = practice.postal_code || '';
-          if (postal.length > 5) {
-            postal = postal.substring(0, 5);
-          }
-          // Build normalized address and append USA
-          const parts = [
-            practice.address_1,
-            practice.address_2,
-            practice.city,
-            practice.state,
-            postal,
-          ]
-            .filter(Boolean)
-            .map((p) => p.trim())
-            .join(', ');
-          const addressString = parts ? `${parts}, USA` : '';
-          try {
-            const coords = await geocodeAddress(addressString.trim());
+        
+        // For missing coords, geocode once per city/state combination.
+        if ((lat == null || lon == null) && practice.city && practice.state) {
+          const key = `${practice.city}, ${practice.state}`;
+          if (geocodeCache.has(key)) {
+            const coords = geocodeCache.get(key);
             lat = coords.lat;
             lon = coords.lon;
-          } catch (err) {
-            // If geocoding fails we simply skip coordinates; the marker will not be shown.
-            lat = null;
-            lon = null;
+          } else {
+            const query = `${practice.city}, ${practice.state}, USA`;
+            try {
+              const coords = await geocodeAddress(query.trim());
+              geocodeCache.set(key, coords);
+              lat = coords.lat;
+              lon = coords.lon;
+            } catch {
+              // Leave lat/lon null; fallback markers will use the map centre.
+              lat = null;
+              lon = null;
+            }
           }
         }
+
         mapped.push({
           id: item.number,
           npi: item.number,
@@ -128,6 +130,18 @@ const pharmaciesSlice = createSlice({
       state.selected = action.payload;
     },
   },
+  /**
+   * On-demand update of latitude/longitude for a given pharmacy.
+   * Use this when geocoding after a marker click.
+   */
+  updatePharmacyLocation(state, action) {
+    const { id, lat, lon } = action.payload;
+    const ph = state.items.find((p) => p.id === id);
+    if (ph) {
+      ph.lat = lat;
+      ph.lon = lon;
+    }
+  },
   extraReducers: (builder) => {
     builder
       .addCase(fetchPharmacies.pending, (state) => {
@@ -145,5 +159,7 @@ const pharmaciesSlice = createSlice({
   },
 });
 
-export const { setSelectedPharmacy } = pharmaciesSlice.actions;
+export const { setSelectedPharmacy, 
+  updatePharmacyLocation } 
+  = pharmaciesSlice.actions;
 export default pharmaciesSlice.reducer;

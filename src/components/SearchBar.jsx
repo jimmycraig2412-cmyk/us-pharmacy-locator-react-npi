@@ -48,7 +48,7 @@ export default function SearchBar({ onSetMapCenter }) {
       // If geocoding fails just ignore – the map will remain at its
       // previous location.
     }
-    setQuery('');
+    // setQuery('');
   };
 
   const placeholder =

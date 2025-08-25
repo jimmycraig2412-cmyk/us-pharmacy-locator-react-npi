@@ -2,7 +2,10 @@ import React, { useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
-import { fetchPharmacies, setSelectedPharmacy } from '../features/pharmaciesSlice';
+
+import LoadingSpinner from './LoadingSpinner';
+import { fetchPharmacies, setSelectedPharmacy, updatePharmacyLocation } from '../features/pharmaciesSlice';
+import { geocodeAddress } from '../utils/geocode';
 import Sidebar from './Sidebar';
 import ViewportWatcher from './ViewportWatcher';
 import 'leaflet/dist/leaflet.css';
@@ -36,7 +39,8 @@ export default function PharmacyMap({ center }) {
   const dispatch = useDispatch();
   const pharmacies = useSelector((state) => state.pharmacies.items);
   const selected = useSelector((state) => state.pharmacies.selected);
-  const loading = useSelector((state) => state.pharmacies.loading);
+  // const loading = useSelector((state) => state.pharmacies.loading);
+  const { loading } = useSelector((state) => state.pharmacies);
   const error = useSelector((state) => state.pharmacies.error);
 
   useEffect(() => {
@@ -57,7 +61,44 @@ export default function PharmacyMap({ center }) {
   const defaultZoom = 4;
 
   const handleMarkerClick = (pharmacy) => {
-    dispatch(setSelectedPharmacy(pharmacy));
+     if (!pharmacy.lat || !pharmacy.lon) {
+      (async () => {
+        // Format the address similarly to the thunk’s logic.
+        let postal = pharmacy.address.postalCode || '';
+        if (postal && postal.length > 5) {
+          postal = postal.substring(0, 5);
+        }
+        const parts = [
+          pharmacy.address.line1,
+          pharmacy.address.line2,
+          pharmacy.address.city,
+          pharmacy.address.state,
+          postal,
+        ]
+          .filter(Boolean)
+          .map((p) => p.trim())
+          .join(', ');
+        const addr = parts ? `${parts}, USA` : '';
+        try {
+          const coords = await geocodeAddress(addr.trim());
+          dispatch(
+            updatePharmacyLocation({
+              id: pharmacy.id,
+              lat: coords.lat,
+              lon: coords.lon,
+            })
+          );
+          // update the local object so repeated clicks don’t geocode again
+          pharmacy.lat = coords.lat;
+          pharmacy.lon = coords.lon;
+        } catch (err) {
+          console.error('Geocoding failed:', err);
+        }
+        dispatch(setSelectedPharmacy({ ...pharmacy }));
+      })();
+    } else {
+      dispatch(setSelectedPharmacy(pharmacy));
+    }
   };
 
   // A helper component for updating the map view when the centre prop changes.
@@ -74,8 +115,9 @@ export default function PharmacyMap({ center }) {
 
   return (
     <div className="map-container">
-      {loading && <div className="loading" style={{ marginLeft: '50px' }}>Loading pharmacies…</div>}
-      {error && <div className="error">{error}</div>}
+      {/* {loading && <div className="loading" style={{ marginLeft: '50px' }}>Loading pharmacies…</div>} */}
+      {loading && <LoadingSpinner message="Loading pharmacies…" />}
+      {error && <div className="error" style={{ marginLeft: '50px' }}>{error}</div>}
       <MapContainer center={defaultCenter} zoom={defaultZoom} style={{ height: '100%', width: '100%' }}>
         <ChangeMapView center={center} />
         <TileLayer
@@ -83,26 +125,36 @@ export default function PharmacyMap({ center }) {
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         {pharmacies
-          .filter((p) => p.lat != null && p.lon != null)
-          .map((p) => (
-            <Marker
-              key={p.id}
-              position={[p.lat, p.lon]}
-              icon={pharmacyIcon}
-              eventHandlers={{
-                click: () => handleMarkerClick(p),
-              }}
-            >
-              <Popup>
-                <strong>{p.name}</strong>
-                <br />
-                {p.address.line1}
-                {p.address.line2 ? `, ${p.address.line2}` : ''}
-                <br />
-                {p.address.city}, {p.address.state} {p.address.postalCode}
-              </Popup>
-            </Marker>
-          ))}
+          // .filter((p) => p.lat != null && p.lon != null)
+          .map((p) => {
+            // If no coordinates yet, place the marker at the current search centre
+            // (or default) so it remains clickable. It will jump to its real
+            // location after geocoding.
+            const hasCoords = p.lat != null && p.lon != null;
+            // Use existing coordinates if present; otherwise fall back to the current
+            // centre (from the latest search) or a predefined default.
+            const position = hasCoords ? [p.lat, p.lon] : center || defaultCenter;
+
+            return (
+              <Marker
+                key={p.id}
+                position={position}
+                icon={pharmacyIcon}
+                eventHandlers={{
+                  click: () => handleMarkerClick(p),
+                }}
+              >
+                <Popup>
+                  <strong>{p.name}</strong>
+                  <br />
+                  {p.address.line1}
+                  {p.address.line2 ? `, ${p.address.line2}` : ''}
+                  <br />
+                  {p.address.city}, {p.address.state} {p.address.postalCode}
+                </Popup>
+              </Marker>
+            );
+          })}
         {/* Optional viewport watcher for dynamic loading – disabled by default. */}
         <ViewportWatcher enabled={false} />
       </MapContainer>
